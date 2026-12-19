@@ -1,25 +1,45 @@
 
 export const APP_CONFIG = {
-  name: "ROSE",
-  version: "1.0.0",
-  defaultLanguage: "en",
+  NAME: "ROSE",
+  VERSION: "2.0.0",
 
-  supabase: {
-    url: "https://ycalnyqlzvdrrgrpdpyp.supabase.co",
-    publishableKey: "YOUR_SUPABASE_PUBLISHABLE_KEY"
+  SUPABASE_URL: "https://ycalnyqlzvdrrgrpdpyp.supabase.co",
+
+  SUPABASE_PUBLISHABLE_KEY:
+    "Sb_publishable_p6wgpen4bVYyykoL73kdow_3FBGyZ6n",
+
+  DEFAULT_LANGUAGE: "bn",
+
+  LANGUAGES: ["bn", "en", "hi"],
+
+  USERNAME_PREFIX: "Love_",
+
+  PIN_LENGTH: 6,
+
+  MAX_BIO_WORDS: 400,
+
+  STATUS_DURATION_HOURS: 24,
+
+  STORAGE_BUCKETS: {
+    PROFILE_PHOTOS: "profile-photos",
+    CHAT_MEDIA: "chat-media",
+    VOICE_MESSAGES: "voice-messages",
+    STATUS_VIDEOS: "status-videos"
   },
 
-  features: {
-    chat: true,
-    voiceMessages: true,
-    photoSharing: true,
-    videoSharing: true,
-    videoStatus: true,
-    friends: true
-  },
-
-  profile: {
-    maxBioWords: 400,
-    maxDisplayNameLength: 40
+  FEATURES: {
+    ACCOUNT: true,
+    LOGIN: true,
+    PROFILE: true,
+    USER_SEARCH: true,
+    FRIEND_REQUESTS: true,
+    TEXT_CHAT: true,
+    IMAGE_MESSAGES: true,
+    VIDEO_MESSAGES: true,
+    VOICE_MESSAGES: true,
+    VIDEO_STATUS: true,
+    NOTIFICATIONS: true
   }
 };
+
+export default APP_CONFIG;

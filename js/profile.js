@@ -1,79 +1,6 @@
 
 import { supabase } from "./supabase.js";
-import { APP_CONFIG } from "./config.js";
-
-export async function getMyProfile() {
-  const { data: { user }, error: userError } =
-    await supabase.auth.getUser();
-
-  if (userError) throw userError;
-  if (!user) throw new Error("Please login first.");
-
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("id", user.id)
-    .single();
-
-  if (error) throw error;
-  return data;
-}
-
-export async function updateMyProfile({
-  displayName,
-  birthYear,
-  bio,
-  avatarUrl
-}) {
-  const { data: { user }, error: userError } =
-    await supabase.auth.getUser();
-
-  if (userError) throw userError;
-  if (!user) throw new Error("Please login first.");
-
-  const name = String(displayName || "").trim();
-  const year = Number(birthYear);
-  const description = String(bio || "").trim();
-
-  if (!name || name.length > APP_CONFIG.profile.maxDisplayNameLength) {
-    throw new Error("Invalid display name.");
-  }
-
-  const currentYear = new Date().getFullYear();
-
-  if (!Number.isInteger(year) || year < 1900 || year > currentYear) {
-    throw new Error("Invalid birth year.");
-  }
-
-  const wordCount = description
-    ? description.split(/\s+/).filter(Boolean).length
-    : 0;
-
-  if (wordCount > APP_CONFIG.profile.maxBioWords) {
-    throw new Error("Bio cannot exceed 400 words.");
-  }
-
-  const updates = {
-    display_name: name,
-    birth_year: year,
-    bio: description,
-    updated_at: new Date().toISOString()
-  };
-
-  if (avatarUrl !== undefined) {
-    updates.avatar_url = avatarUrl;
-  }
-
-  const { data, error } = await supabase
-    .from("profiles")
-    .update(updates)
-    .eq("id", user.id)
-    .select()
-    .single();
-
-  if (error) throw error;
-  return data;
-}
+import APP_CONFIG from "./config.js";
 
 export function calculateAge(birthYear) {
   const year = Number(birthYear);
@@ -87,27 +14,115 @@ export function calculateAge(birthYear) {
   return currentYear - year;
 }
 
-export async function uploadProfilePhoto(file) {
-  const { data: { user }, error: userError } =
+export async function getMyProfile() {
+  const { data: authData, error: authError } =
     await supabase.auth.getUser();
 
-  if (userError) throw userError;
-  if (!user) throw new Error("Please login first.");
+  if (authError) throw authError;
+  if (!authData.user) throw new Error("Please log in.");
 
-  if (!file || !file.type.startsWith("image/")) {
-    throw new Error("Please select a valid image.");
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("id", authData.user.id)
+    .single();
+
+  if (error) throw error;
+
+  return {
+    ...data,
+    age: calculateAge(data.birth_year)
+  };
+}
+
+export async function updateMyProfile({
+  displayName,
+  birthYear,
+  bio,
+  avatarUrl
+}) {
+  const user = await getMyProfile();
+
+  const updates = {};
+
+  if (displayName !== undefined) {
+    const name = String(displayName).trim();
+
+    if (!name) throw new Error("Name cannot be empty.");
+
+    updates.display_name = name;
+  }
+
+  if (birthYear !== undefined) {
+    const year = Number(birthYear);
+
+    if (!Number.isInteger(year) || year < 1900 ||
+        year > new Date().getFullYear()) {
+      throw new Error("Invalid birth year.");
+    }
+
+    updates.birth_year = year;
+  }
+
+  if (bio !== undefined) {
+    const cleanBio = String(bio).trim();
+    const wordCount = cleanBio
+      ? cleanBio.split(/\s+/).length
+      : 0;
+
+    if (wordCount > APP_CONFIG.MAX_BIO_WORDS) {
+      throw new Error("Bio cannot exceed 400 words.");
+    }
+
+    updates.bio = cleanBio;
+  }
+
+  if (avatarUrl !== undefined) {
+    updates.avatar_url = avatarUrl;
+  }
+
+  if (Object.keys(updates).length === 0) {
+    return user;
+  }
+
+  const { data, error } = await supabase
+    .from("profiles")
+    .update(updates)
+    .eq("id", user.id)
+    .select("*")
+    .single();
+
+  if (error) throw error;
+
+  return {
+    ...data,
+    age: calculateAge(data.birth_year)
+  };
+}
+
+export async function uploadProfilePhoto(file) {
+  if (!(file instanceof File)) {
+    throw new Error("Please select a photo.");
+  }
+
+  if (!file.type.startsWith("image/")) {
+    throw new Error("Only image files are allowed.");
   }
 
   if (file.size > 5 * 1024 * 1024) {
-    throw new Error("Image must be smaller than 5 MB.");
+    throw new Error("Photo must be 5 MB or smaller.");
   }
 
-  const extension = file.name.split(".").pop().toLowerCase();
-  const filePath = `${user.id}/avatar-${Date.now()}.${extension}`;
+  const user = await getMyProfile();
+
+  const extension =
+    file.name.split(".").pop()?.toLowerCase() || "jpg";
+
+  const path = `${user.id}/profile-${Date.now()}.${extension}`;
 
   const { error: uploadError } = await supabase.storage
-    .from("profile-photos")
-    .upload(filePath, file, {
+    .from(APP_CONFIG.STORAGE_BUCKETS.PROFILE_PHOTOS)
+    .upload(path, file, {
       upsert: true,
       contentType: file.type
     });
@@ -115,15 +130,12 @@ export async function uploadProfilePhoto(file) {
   if (uploadError) throw uploadError;
 
   const { data } = supabase.storage
-    .from("profile-photos")
-    .getPublicUrl(filePath);
+    .from(APP_CONFIG.STORAGE_BUCKETS.PROFILE_PHOTOS)
+    .getPublicUrl(path);
 
-  const profile = await updateMyProfile({
-    displayName: (await getMyProfile()).display_name,
-    birthYear: (await getMyProfile()).birth_year,
-    bio: (await getMyProfile()).bio,
+  await updateMyProfile({
     avatarUrl: data.publicUrl
   });
 
-  return profile;
+  return data.publicUrl;
 }

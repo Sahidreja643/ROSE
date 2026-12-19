@@ -1,48 +1,44 @@
 
 import { supabase } from "./supabase.js";
+import APP_CONFIG from "./config.js";
 
-async function getLoggedInUser() {
-  const { data: { user }, error } = await supabase.auth.getUser();
-
+async function getUserId() {
+  const { data, error } = await supabase.auth.getUser();
   if (error) throw error;
-  if (!user) throw new Error("Please login first.");
-
-  return user;
+  if (!data.user) throw new Error("Please log in.");
+  return data.user.id;
 }
 
-function validateFile(file, type) {
-  if (!file) throw new Error("Please select a file.");
-
-  if (type === "image" && !file.type.startsWith("image/")) {
-    throw new Error("Please select an image.");
+function validateFile(file, allowedTypes, maxSize) {
+  if (!(file instanceof File)) {
+    throw new Error("Please select a file.");
   }
 
-  if (type === "video" && !file.type.startsWith("video/")) {
-    throw new Error("Please select a video.");
+  if (!allowedTypes.includes(file.type)) {
+    throw new Error("Unsupported file type.");
   }
-
-  const maxSize = type === "image"
-    ? 10 * 1024 * 1024
-    : 50 * 1024 * 1024;
 
   if (file.size > maxSize) {
-    throw new Error(
-      type === "image"
-        ? "Image must be smaller than 10 MB."
-        : "Video must be smaller than 50 MB."
-    );
+    throw new Error("File is too large.");
   }
 }
 
-async function uploadFile(file, folder, type) {
-  validateFile(file, type);
+export async function uploadChatMedia(file) {
+  validateFile(
+    file,
+    ["image/jpeg", "image/png", "image/webp", "image/gif",
+     "video/mp4", "video/webm"],
+    50 * 1024 * 1024
+  );
 
-  const user = await getLoggedInUser();
-  const extension = file.name.split(".").pop().toLowerCase();
-  const path = `${user.id}/${folder}-${crypto.randomUUID()}.${extension}`;
+  const userId = await getUserId();
+  const isVideo = file.type.startsWith("video/");
+  const folder = isVideo ? "videos" : "images";
+  const extension = file.name.split(".").pop()?.toLowerCase() || "bin";
+  const path = `${userId}/${folder}/${crypto.randomUUID()}.${extension}`;
 
-  const { data, error } = await supabase.storage
-    .from("chat-media")
+  const { error } = await supabase.storage
+    .from(APP_CONFIG.STORAGE_BUCKETS.CHAT_MEDIA)
     .upload(path, file, {
       contentType: file.type,
       upsert: false
@@ -50,68 +46,25 @@ async function uploadFile(file, folder, type) {
 
   if (error) throw error;
 
-  const { data: urlData } = supabase.storage
-    .from("chat-media")
-    .createSignedUrl(data.path, 60 * 60);
-
-  if (!urlData?.signedUrl) {
-    throw new Error("Could not create a media link.");
-  }
-
   return {
-    path: data.path,
-    url: urlData.signedUrl,
-    type
+    path,
+    type: isVideo ? "video" : "image"
   };
 }
 
-export async function uploadPhoto(file) {
-  return uploadFile(file, "photo", "image");
-}
-
-export async function uploadVideo(file) {
-  return uploadFile(file, "video", "video");
-}
-
-export async function sendMediaMessage(receiverId, file, type) {
-  const user = await getLoggedInUser();
-
-  if (!receiverId || receiverId === user.id) {
-    throw new Error("Invalid receiver.");
-  }
-
-  if (!["image", "video"].includes(type)) {
-    throw new Error("Unsupported media type.");
-  }
-
-  const uploaded = await uploadFile(file, type, type);
-
-  const { data, error } = await supabase
-    .from("messages")
-    .insert({
-      sender_id: user.id,
-      receiver_id: receiverId,
-      message_type: type,
-      content: "",
-      media_url: uploaded.path
-    })
-    .select()
-    .single();
-
-  if (error) throw error;
-  return data;
-}
-
 export async function createVideoStatus(file, caption = "") {
-  const user = await getLoggedInUser();
+  validateFile(
+    file,
+    ["video/mp4", "video/webm"],
+    50 * 1024 * 1024
+  );
 
-  validateFile(file, "video");
+  const userId = await getUserId();
+  const extension = file.name.split(".").pop()?.toLowerCase() || "mp4";
+  const path = `${userId}/${crypto.randomUUID()}.${extension}`;
 
-  const extension = file.name.split(".").pop().toLowerCase();
-  const path = `${user.id}/status-${crypto.randomUUID()}.${extension}`;
-
-  const { data: uploaded, error: uploadError } = await supabase.storage
-    .from("status-videos")
+  const { error: uploadError } = await supabase.storage
+    .from(APP_CONFIG.STORAGE_BUCKETS.STATUS_VIDEOS)
     .upload(path, file, {
       contentType: file.type,
       upsert: false
@@ -122,14 +75,20 @@ export async function createVideoStatus(file, caption = "") {
   const { data, error } = await supabase
     .from("statuses")
     .insert({
-      user_id: user.id,
-      video_url: uploaded.path,
-      caption: String(caption).slice(0, 300)
+      user_id: userId,
+      video_path: path,
+      caption: String(caption).trim().slice(0, 300)
     })
     .select()
     .single();
 
-  if (error) throw error;
+  if (error) {
+    await supabase.storage
+      .from(APP_CONFIG.STORAGE_BUCKETS.STATUS_VIDEOS)
+      .remove([path]);
+    throw error;
+  }
+
   return data;
 }
 
@@ -139,24 +98,38 @@ export async function getActiveStatuses() {
     .select(`
       id,
       user_id,
-      video_url,
+      video_path,
       caption,
       created_at,
       expires_at,
-      profiles(username, display_name, avatar_url)
+      profiles (
+        username,
+        display_name,
+        avatar_url
+      )
     `)
     .gt("expires_at", new Date().toISOString())
     .order("created_at", { ascending: false });
 
   if (error) throw error;
+
   return data || [];
 }
 
-export async function getMediaUrl(path, bucket = "chat-media") {
+export async function getMediaUrl(bucket, path) {
+  const allowedBuckets = Object.values(
+    APP_CONFIG.STORAGE_BUCKETS
+  );
+
+  if (!allowedBuckets.includes(bucket)) {
+    throw new Error("Invalid storage bucket.");
+  }
+
   const { data, error } = await supabase.storage
     .from(bucket)
-    .createSignedUrl(path, 60 * 60);
+    .createSignedUrl(path, 3600);
 
   if (error) throw error;
+
   return data.signedUrl;
 }

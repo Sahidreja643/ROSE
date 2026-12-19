@@ -4,24 +4,20 @@ import { supabase } from "./supabase.js";
 export async function searchUsers(searchText) {
   const query = String(searchText || "").trim();
 
-  if (query.length < 2) {
-    return [];
-  }
+  if (query.length < 2) return [];
 
-  const { data: { user }, error: userError } =
+  const { data: authData, error: authError } =
     await supabase.auth.getUser();
 
-  if (userError) throw userError;
-  if (!user) throw new Error("Please login first.");
-
-  const safeQuery = query.replace(/[,%()]/g, "");
+  if (authError) throw authError;
+  if (!authData.user) throw new Error("Please log in.");
 
   const { data, error } = await supabase
     .from("profiles")
     .select("id, username, display_name, avatar_url, bio")
-    .neq("id", user.id)
+    .neq("id", authData.user.id)
     .or(
-      `username.ilike.%${safeQuery}%,display_name.ilike.%${safeQuery}%`
+      `username.ilike.%${query}%,display_name.ilike.%${query}%`
     )
     .limit(30);
 
@@ -31,6 +27,8 @@ export async function searchUsers(searchText) {
 }
 
 export async function getUserProfile(userId) {
+  if (!userId) throw new Error("User ID is required.");
+
   const { data, error } = await supabase
     .from("profiles")
     .select("id, username, display_name, avatar_url, bio, birth_year")
@@ -43,58 +41,45 @@ export async function getUserProfile(userId) {
 }
 
 export async function sendFriendRequest(receiverId) {
-  const { data: { user }, error: userError } =
+  const { data: authData, error: authError } =
     await supabase.auth.getUser();
 
-  if (userError) throw userError;
-  if (!user) throw new Error("Please login first.");
+  if (authError) throw authError;
 
-  if (!receiverId || receiverId === user.id) {
-    throw new Error("Invalid friend request.");
+  const senderId = authData.user?.id;
+
+  if (!senderId) throw new Error("Please log in.");
+  if (senderId === receiverId) {
+    throw new Error("You cannot add yourself.");
   }
 
   const { data, error } = await supabase
     .from("friend_requests")
     .insert({
-      sender_id: user.id,
-      receiver_id: receiverId,
-      status: "pending"
+      sender_id: senderId,
+      receiver_id: receiverId
     })
     .select()
     .single();
 
-  if (error) {
-    if (error.code === "23505") {
-      throw new Error("Friend request already exists.");
-    }
-    throw error;
-  }
+  if (error) throw error;
 
   return data;
 }
 
-export async function getMyFriendRequests() {
-  const { data: { user }, error: userError } =
+export async function getFriendRequests() {
+  const { data: authData, error: authError } =
     await supabase.auth.getUser();
 
-  if (userError) throw userError;
-  if (!user) throw new Error("Please login first.");
+  if (authError) throw authError;
+
+  const userId = authData.user?.id;
+  if (!userId) throw new Error("Please log in.");
 
   const { data, error } = await supabase
     .from("friend_requests")
-    .select(`
-      id,
-      sender_id,
-      receiver_id,
-      status,
-      created_at,
-      sender:profiles!friend_requests_sender_id_fkey(
-        username,
-        display_name,
-        avatar_url
-      )
-    `)
-    .eq("receiver_id", user.id)
+    .select("*")
+    .eq("receiver_id", userId)
     .eq("status", "pending")
     .order("created_at", { ascending: false });
 
@@ -103,23 +88,43 @@ export async function getMyFriendRequests() {
   return data || [];
 }
 
-export async function respondToFriendRequest(
-  requestId,
-  accepted
-) {
-  const { data: { user }, error: userError } =
+export async function acceptFriendRequest(requestId) {
+  const { data: authData, error: authError } =
     await supabase.auth.getUser();
 
-  if (userError) throw userError;
-  if (!user) throw new Error("Please login first.");
+  if (authError) throw authError;
 
-  const newStatus = accepted ? "accepted" : "rejected";
+  const userId = authData.user?.id;
+  if (!userId) throw new Error("Please log in.");
 
   const { data, error } = await supabase
     .from("friend_requests")
-    .update({ status: newStatus })
+    .update({ status: "accepted" })
     .eq("id", requestId)
-    .eq("receiver_id", user.id)
+    .eq("receiver_id", userId)
+    .eq("status", "pending")
+    .select()
+    .single();
+
+  if (error) throw error;
+
+  return data;
+}
+
+export async function rejectFriendRequest(requestId) {
+  const { data: authData, error: authError } =
+    await supabase.auth.getUser();
+
+  if (authError) throw authError;
+
+  const userId = authData.user?.id;
+  if (!userId) throw new Error("Please log in.");
+
+  const { data, error } = await supabase
+    .from("friend_requests")
+    .update({ status: "rejected" })
+    .eq("id", requestId)
+    .eq("receiver_id", userId)
     .eq("status", "pending")
     .select()
     .single();

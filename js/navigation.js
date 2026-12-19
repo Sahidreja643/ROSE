@@ -2,9 +2,10 @@
 import {
   createAccount,
   login,
-  logout,
+  signOut,
   getCurrentUser,
-  listenAuthChanges
+  listenAuthChanges,
+  changePassword
 } from "./auth.js";
 
 import {
@@ -15,17 +16,19 @@ import {
 
 import {
   searchUsers,
+  getUserProfile,
   sendFriendRequest
 } from "./users.js";
 
 import {
   sendMessage,
   getConversation,
-  subscribeToMessages
+  subscribeToMessages,
+  getRecentChats
 } from "./chat.js";
 
 import {
-  sendMediaMessage,
+  uploadChatMedia,
   createVideoStatus,
   getActiveStatuses,
   getMediaUrl
@@ -34,248 +37,386 @@ import {
 import {
   startVoiceRecording,
   stopVoiceRecording,
-  sendVoiceMessage
+  cancelVoiceRecording
 } from "./voice-messages.js";
 
-import { startRoseAnimations } from "./animations.js";
+import {
+  startRoseAnimations,
+  celebrateRegistration,
+  animatePageTransition
+} from "./animations.js";
 
-let currentChatUser = null;
 let currentProfile = null;
-let voiceRecording = false;
-let stopMessageSubscription = null;
+let currentChatUser = null;
+let messageSubscription = null;
+let isRecording = false;
 
-const $ = (selector) => document.querySelector(selector);
+const $ = (id) => document.getElementById(id);
 
-function showToast(message) {
-  const toast = $("#toast");
-  if (!toast) return;
+function toast(message) {
+  const element = $("toast");
+  if (!element) return;
 
-  toast.textContent = message;
-  toast.classList.add("show");
+  element.textContent = message;
+  element.classList.add("show");
 
-  clearTimeout(showToast.timer);
-  showToast.timer = setTimeout(() => {
-    toast.classList.remove("show");
+  setTimeout(() => {
+    element.classList.remove("show");
   }, 3000);
 }
 
 function showScreen(screenId) {
-  document.querySelectorAll(".screen").forEach((screen) => {
-    screen.classList.toggle("active", screen.id === screenId);
+  document.querySelectorAll(".screen").forEach(screen => {
+    screen.classList.remove("active");
   });
 
-  document.querySelectorAll(".bottom-nav button").forEach((button) => {
-    button.classList.toggle(
-      "active",
-      button.dataset.page === screenId
-    );
-  });
+  const target = $(screenId);
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (!target) {
+    console.error("Screen not found:", screenId);
+    return;
+  }
+
+  target.classList.add("active");
+  animatePageTransition(target);
+
+  window.scrollTo({
+    top: 0,
+    behavior: "smooth"
+  });
 }
 
-function escapeHTML(value = "") {
-  return String(value).replace(/[&<>"']/g, (character) => ({
+function setLoggedInView() {
+  $("bottom-nav").hidden = false;
+  showScreen("home-screen");
+}
+
+function setLoggedOutView() {
+  $("bottom-nav").hidden = true;
+  currentProfile = null;
+  currentChatUser = null;
+
+  if (messageSubscription) {
+    messageSubscription();
+    messageSubscription = null;
+  }
+
+  showScreen("welcome-screen");
+}
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
     "&": "&amp;",
     "<": "&lt;",
     ">": "&gt;",
     '"': "&quot;",
-    "'": "&#39;"
-  })[character]);
+    "'": "&#039;"
+  })[char]);
 }
 
-function setLoggedInView(isLoggedIn) {
-  $("#bottom-nav").hidden = !isLoggedIn;
+function showProfileInformation(profile) {
+  currentProfile = profile;
 
-  if (isLoggedIn) {
-    showScreen("home-screen");
+  $("home-display-name").textContent =
+    profile.display_name || "Friend";
+
+  $("profile-display-name").textContent =
+    profile.display_name || "Your Name";
+
+  $("profile-username").textContent =
+    "@" + profile.username;
+
+  $("profile-name").value =
+    profile.display_name || "";
+
+  $("profile-bio").value =
+    profile.bio || "";
+
+  const avatar = $("profile-avatar");
+
+  if (profile.avatar_url) {
+    avatar.innerHTML = `
+      <img
+        src="${escapeHTML(profile.avatar_url)}"
+        alt="Profile photo"
+        style="width:100%;height:100%;object-fit:cover;border-radius:50%"
+      >
+    `;
   } else {
-    showScreen("welcome-screen");
+    avatar.textContent = "🌹";
   }
 }
 
-async function loadProfile() {
-  currentProfile = await getMyProfile();
+async function refreshProfile() {
+  const profile = await getMyProfile();
+  showProfileInformation(profile);
+}
 
-  $("#home-display-name").textContent =
-    currentProfile.display_name || "Friend";
-
-  $("#profile-display-name").textContent =
-    currentProfile.display_name || "Your Name";
-
-  $("#profile-username").textContent =
-    "@" + (currentProfile.username || "");
-
-  $("#profile-name").value =
-    currentProfile.display_name || "";
-
-  $("#profile-bio").value =
-    currentProfile.bio || "";
-
-  if (currentProfile.avatar_url) {
-    $("#profile-avatar").innerHTML =
-      `<img src="${escapeHTML(currentProfile.avatar_url)}" alt="Profile photo">`;
-  } else {
-    $("#profile-avatar").textContent = "🌹";
+function stopChatSubscription() {
+  if (messageSubscription) {
+    messageSubscription();
+    messageSubscription = null;
   }
 }
 
-async function openChat(user) {
-  currentChatUser = user;
-
-  $("#chat-user-name").textContent =
-    user.display_name || user.username || "Chat";
-
-  showScreen("chat-room-screen");
-  await loadMessages();
-
-  if (stopMessageSubscription) {
-    stopMessageSubscription();
-  }
-
-  stopMessageSubscription = subscribeToMessages((message) => {
-    if (
-      currentChatUser &&
-      message.sender_id === currentChatUser.id
-    ) {
-      appendMessage(message);
-    }
-  });
-}
-
-function appendMessage(message) {
-  const list = $("#message-list");
+async function renderMessage(message) {
+  const list = $("message-list");
   if (!list) return;
 
-  const mine = currentProfile &&
-    message.sender_id === currentProfile.id;
-
   const item = document.createElement("div");
-  item.className = mine ? "message mine" : "message theirs";
+  item.className = "message-item";
+
+  const own = message.sender_id === currentProfile.id;
+
+  item.classList.add(own ? "own-message" : "other-message");
 
   if (message.message_type === "text") {
-    item.textContent = message.content || "";
-  } else {
-    item.textContent = `[${message.message_type} message]`;
+    item.textContent = message.body || "";
+  } else if (message.media_path) {
+    try {
+      let bucket;
+
+      if (message.message_type === "voice") {
+        bucket = "voice-messages";
+      } else {
+        bucket = "chat-media";
+      }
+
+      const url = await getMediaUrl(bucket, message.media_path);
+
+      if (message.message_type === "image") {
+        const image = document.createElement("img");
+        image.src = url;
+        image.alt = "Chat image";
+        image.style.maxWidth = "220px";
+        image.style.borderRadius = "12px";
+        item.appendChild(image);
+      }
+
+      if (message.message_type === "video") {
+        const video = document.createElement("video");
+        video.src = url;
+        video.controls = true;
+        video.style.maxWidth = "220px";
+        item.appendChild(video);
+      }
+
+      if (message.message_type === "voice") {
+        const audio = document.createElement("audio");
+        audio.src = url;
+        audio.controls = true;
+        item.appendChild(audio);
+      }
+    } catch (error) {
+      item.textContent = "Media unavailable";
+      console.error(error);
+    }
   }
+
+  const time = document.createElement("small");
+  time.textContent = new Date(message.created_at).toLocaleTimeString();
+  item.appendChild(time);
 
   list.appendChild(item);
   list.scrollTop = list.scrollHeight;
 }
 
-async function loadMessages() {
+async function loadConversation() {
   if (!currentChatUser) return;
 
-  const messages = await getConversation(currentChatUser.id);
-  $("#message-list").innerHTML = "";
+  stopChatSubscription();
 
-  messages.forEach(appendMessage);
+  $("message-list").innerHTML = "";
+
+  const messages = await getConversation(currentChatUser.id);
+
+  for (const message of messages) {
+    await renderMessage(message);
+  }
+
+  messageSubscription = subscribeToMessages(async message => {
+    if (
+      message.sender_id === currentChatUser?.id &&
+      message.receiver_id === currentProfile?.id
+    ) {
+      await renderMessage(message);
+    }
+  });
 }
 
-async function handleRegister(event) {
-  event.preventDefault();
+async function openChat(user) {
+  currentChatUser = user;
+
+  $("chat-user-name").textContent =
+    user.display_name || user.username;
+
+  showScreen("chat-room-screen");
 
   try {
-    await createAccount({
-      displayName: $("#register-name").value,
-      birthYear: $("#register-year").value,
-      password: $("#register-pin").value
+    await loadConversation();
+  } catch (error) {
+    console.error(error);
+    toast("Could not load conversation.");
+  }
+}
+
+async function loadChatList() {
+  const container = $("chat-list");
+  container.innerHTML = "Loading chats...";
+
+  try {
+    const chats = await getRecentChats();
+    container.innerHTML = "";
+
+    if (!chats.length) {
+      container.textContent = "No conversations yet.";
+      return;
+    }
+
+    for (const chat of chats) {
+      const user = await getUserProfile(chat.userId);
+
+      const button = document.createElement("button");
+      button.className = "content-card";
+      button.style.width = "100%";
+      button.style.marginBottom = "10px";
+
+      button.innerHTML = `
+        <strong>${escapeHTML(user.display_name)}</strong>
+        <p>@${escapeHTML(user.username)}</p>
+        <small>${escapeHTML(
+          chat.lastMessage.body ||
+          chat.lastMessage.message_type + " message"
+        )}</small>
+      `;
+
+      button.addEventListener("click", () => openChat(user));
+      container.appendChild(button);
+    }
+  } catch (error) {
+    console.error(error);
+    container.textContent = "Could not load chats.";
+  }
+}
+
+async function handleRegistration(event) {
+  event.preventDefault();
+
+  const displayName = $("register-name").value.trim();
+  const birthYear = Number($("register-year").value);
+  const pin = $("register-pin").value;
+  const confirmPin = $("register-pin-confirm").value;
+
+  if (pin !== confirmPin) {
+    toast("Passwords do not match.");
+    return;
+  }
+
+  const button = event.submitter;
+  if (button) button.disabled = true;
+
+  try {
+    const result = await createAccount({
+      displayName,
+      birthYear,
+      pin
     });
 
-    showToast("Account registration is not configured yet.");
+    celebrateRegistration();
+
+    await refreshProfile();
+    setLoggedInView();
+
+    toast(
+      result.username
+        ? `Welcome! Your username is ${result.username}`
+        : "Welcome to ROSE!"
+    );
   } catch (error) {
-    showToast(error.message);
+    console.error(error);
+    toast(error.message || "Registration failed.");
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
 async function handleLogin(event) {
   event.preventDefault();
 
-  try {
-    await login(
-      $("#login-username").value,
-      $("#login-pin").value
-    );
+  const username = $("login-username").value.trim();
+  const pin = $("login-pin").value;
 
-    await loadProfile();
-    setLoggedInView(true);
-    showToast("Welcome to ROSE!");
+  const button = event.submitter;
+  if (button) button.disabled = true;
+
+  try {
+    await login({ username, pin });
+
+    await refreshProfile();
+    setLoggedInView();
+
+    toast("Welcome back to ROSE!");
   } catch (error) {
-    showToast(error.message);
+    console.error(error);
+    toast(error.message || "Login failed.");
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
 async function handleSearch(event) {
   event.preventDefault();
 
+  const query = $("user-search").value.trim();
+  const container = $("search-results");
+
+  container.textContent = "Searching...";
+
   try {
-    const results = await searchUsers($("#user-search").value);
-    const container = $("#search-results");
+    const users = await searchUsers(query);
     container.innerHTML = "";
 
-    if (!results.length) {
+    if (!users.length) {
       container.textContent = "No users found.";
       return;
     }
 
-    results.forEach((user) => {
+    users.forEach(user => {
       const card = document.createElement("div");
       card.className = "content-card";
 
-      const name = document.createElement("h3");
-      name.textContent = user.display_name || "ROSE User";
+      card.innerHTML = `
+        <strong>${escapeHTML(user.display_name)}</strong>
+        <p>@${escapeHTML(user.username)}</p>
+        <p>${escapeHTML(user.bio || "")}</p>
+      `;
 
-      const username = document.createElement("p");
-      username.className = "muted";
-      username.textContent = "@" + user.username;
+      const friendButton = document.createElement("button");
+      friendButton.className = "secondary-button";
+      friendButton.textContent = "Add Friend";
 
-      const addButton = document.createElement("button");
-      addButton.className = "secondary-button";
-      addButton.textContent = "Add Friend";
-
-      addButton.addEventListener("click", async () => {
+      friendButton.addEventListener("click", async () => {
         try {
           await sendFriendRequest(user.id);
-          showToast("Friend request sent.");
-          addButton.disabled = true;
-          addButton.textContent = "Request Sent";
+          friendButton.disabled = true;
+          friendButton.textContent = "Request Sent";
         } catch (error) {
-          showToast(error.message);
+          toast(error.message || "Request failed.");
         }
       });
 
       const chatButton = document.createElement("button");
       chatButton.className = "primary-button";
       chatButton.textContent = "Message";
+
       chatButton.addEventListener("click", () => openChat(user));
 
-      card.append(name, username, addButton, chatButton);
+      card.append(friendButton, chatButton);
       container.appendChild(card);
     });
   } catch (error) {
-    showToast(error.message);
-  }
-}
-
-async function handleSendMessage(event) {
-  event.preventDefault();
-
-  if (!currentChatUser) {
-    showToast("Select a user first.");
-    return;
-  }
-
-  const input = $("#message-input");
-  const text = input.value.trim();
-
-  if (!text) return;
-
-  try {
-    const message = await sendMessage(currentChatUser.id, text);
-    appendMessage(message);
-    input.value = "";
-  } catch (error) {
-    showToast(error.message);
+    console.error(error);
+    container.textContent = "Search failed.";
   }
 }
 
@@ -284,15 +425,14 @@ async function handleProfileSave(event) {
 
   try {
     await updateMyProfile({
-      displayName: $("#profile-name").value,
-      birthYear: currentProfile?.birth_year,
-      bio: $("#profile-bio").value
+      displayName: $("profile-name").value,
+      bio: $("profile-bio").value
     });
 
-    await loadProfile();
-    showToast("Profile updated.");
+    await refreshProfile();
+    toast("Profile updated!");
   } catch (error) {
-    showToast(error.message);
+    toast(error.message || "Profile update failed.");
   }
 }
 
@@ -302,32 +442,137 @@ async function handleAvatarChange(event) {
 
   try {
     await uploadProfilePhoto(file);
-    await loadProfile();
-    showToast("Profile photo updated.");
+    await refreshProfile();
+    toast("Profile photo updated!");
   } catch (error) {
-    showToast(error.message);
+    toast(error.message || "Photo upload failed.");
   }
 
   event.target.value = "";
 }
 
-async function handleMedia(file, type) {
-  if (!currentChatUser || !file) {
-    showToast("Open a chat and select a file first.");
+async function handleMessageSend(event) {
+  event.preventDefault();
+
+  if (!currentChatUser) {
+    toast("Select a chat first.");
+    return;
+  }
+
+  const input = $("message-input");
+  const body = input.value.trim();
+
+  if (!body) return;
+
+  try {
+    const message = await sendMessage({
+      receiverId: currentChatUser.id,
+      body,
+      messageType: "text"
+    });
+
+    input.value = "";
+    await renderMessage(message);
+  } catch (error) {
+    toast(error.message || "Message could not be sent.");
+  }
+}
+
+async function handleMediaUpload(file, expectedType) {
+  if (!file || !currentChatUser) {
+    toast("Select a chat and a file first.");
     return;
   }
 
   try {
-    const message = await sendMediaMessage(
-      currentChatUser.id,
-      file,
-      type
-    );
+    const uploaded = await uploadChatMedia(file);
 
-    appendMessage(message);
-    showToast("Media message sent.");
+    if (uploaded.type !== expectedType) {
+      throw new Error("Incorrect file type.");
+    }
+
+    const message = await sendMessage({
+      receiverId: currentChatUser.id,
+      messageType: uploaded.type,
+      mediaPath: uploaded.path
+    });
+
+    await renderMessage(message);
+    toast("Media sent!");
   } catch (error) {
-    showToast(error.message);
+    toast(error.message || "Upload failed.");
+  }
+}
+
+async function handleVoiceButton() {
+  if (!currentChatUser) {
+    toast("Open a chat first.");
+    return;
+  }
+
+  const button = $("voice-button");
+
+  try {
+    if (!isRecording) {
+      await startVoiceRecording();
+      isRecording = true;
+      button.textContent = "⏹️ Stop Recording";
+      toast("Recording started.");
+    } else {
+      const message = await stopVoiceRecording(currentChatUser.id);
+      isRecording = false;
+      button.textContent = "🎙️ Voice";
+
+      await renderMessage(message);
+      toast("Voice message sent!");
+    }
+  } catch (error) {
+    isRecording = false;
+    button.textContent = "🎙️ Voice";
+    toast(error.message || "Voice message failed.");
+  }
+}
+
+async function loadStatuses() {
+  const container = $("status-list");
+  container.innerHTML = "Loading statuses...";
+
+  try {
+    const statuses = await getActiveStatuses();
+    container.innerHTML = "";
+
+    if (!statuses.length) {
+      container.textContent = "No active statuses.";
+      return;
+    }
+
+    for (const status of statuses) {
+      const url = await getMediaUrl(
+        "status-videos",
+        status.video_path
+      );
+
+      const card = document.createElement("div");
+      card.className = "content-card";
+
+      const name = document.createElement("strong");
+      name.textContent =
+        status.profiles?.display_name || "ROSE User";
+
+      const video = document.createElement("video");
+      video.src = url;
+      video.controls = true;
+      video.style.width = "100%";
+
+      const caption = document.createElement("p");
+      caption.textContent = status.caption || "";
+
+      card.append(name, video, caption);
+      container.appendChild(card);
+    }
+  } catch (error) {
+    console.error(error);
+    container.textContent = "Could not load statuses.";
   }
 }
 
@@ -338,202 +583,152 @@ async function handleStatusUpload(event) {
   try {
     await createVideoStatus(file);
     await loadStatuses();
-    showToast("Video status uploaded.");
+    toast("Status uploaded!");
   } catch (error) {
-    showToast(error.message);
+    toast(error.message || "Status upload failed.");
   }
 
   event.target.value = "";
 }
 
-async function loadStatuses() {
-  try {
-    const statuses = await getActiveStatuses();
-    const container = $("#status-list");
-    container.innerHTML = "";
-
-    if (!statuses.length) {
-      container.textContent = "No active video statuses.";
-      return;
-    }
-
-    for (const status of statuses) {
-      const card = document.createElement("div");
-      card.className = "content-card";
-
-      const title = document.createElement("h3");
-      title.textContent =
-        status.profiles?.display_name || "ROSE User";
-
-      const video = document.createElement("video");
-      video.controls = true;
-      video.playsInline = true;
-      video.style.width = "100%";
-
-      try {
-        video.src = await getMediaUrl(
-          status.video_url,
-          "status-videos"
-        );
-      } catch {
-        video.poster = "";
-      }
-
-      const caption = document.createElement("p");
-      caption.textContent = status.caption || "";
-
-      card.append(title, video, caption);
-      container.appendChild(card);
-    }
-  } catch (error) {
-    showToast(error.message);
-  }
-}
-
 function bindEvents() {
-  $("#show-register").addEventListener("click", () => {
+  $("show-register").addEventListener("click", () => {
     showScreen("register-screen");
   });
 
-  $("#show-login").addEventListener("click", () => {
+  $("show-login").addEventListener("click", () => {
     showScreen("login-screen");
   });
 
-  document.querySelectorAll("[data-back]").forEach((button) => {
+  document.querySelectorAll("[data-back]").forEach(button => {
     button.addEventListener("click", () => {
       showScreen(button.dataset.back);
     });
   });
 
-  document.querySelectorAll("[data-page]").forEach((button) => {
-    button.addEventListener("click", () => {
-      showScreen(button.dataset.page);
+  document.querySelectorAll("[data-page]").forEach(button => {
+    button.addEventListener("click", async () => {
+      const page = button.dataset.page;
 
-      if (button.dataset.page === "status-screen") {
-        loadStatuses();
-      }
+      showScreen(page);
+
+      if (page === "chats-screen") await loadChatList();
+      if (page === "status-screen") await loadStatuses();
+      if (page === "profile-screen") await refreshProfile();
     });
   });
 
-  $("#register-form").addEventListener("submit", handleRegister);
-  $("#login-form").addEventListener("submit", handleLogin);
-  $("#search-form").addEventListener("submit", handleSearch);
-  $("#message-form").addEventListener("submit", handleSendMessage);
-  $("#profile-form").addEventListener("submit", handleProfileSave);
+  $("register-form").addEventListener("submit", handleRegistration);
+  $("login-form").addEventListener("submit", handleLogin);
+  $("search-form").addEventListener("submit", handleSearch);
+  $("profile-form").addEventListener("submit", handleProfileSave);
+  $("message-form").addEventListener("submit", handleMessageSend);
 
-  $("#change-avatar-button").addEventListener("click", () => {
-    $("#avatar-input").click();
+  $("change-avatar-button").addEventListener("click", () => {
+    $("avatar-input").click();
   });
 
-  $("#avatar-input").addEventListener("change", handleAvatarChange);
+  $("avatar-input").addEventListener("change", handleAvatarChange);
 
-  $("#photo-button").addEventListener("click", () => {
-    $("#photo-input").click();
+  $("photo-button").addEventListener("click", () => {
+    $("photo-input").click();
   });
 
-  $("#video-button").addEventListener("click", () => {
-    $("#video-input").click();
+  $("video-button").addEventListener("click", () => {
+    $("video-input").click();
   });
 
-  $("#photo-input").addEventListener("change", (event) => {
-    handleMedia(event.target.files?.[0], "image");
+  $("photo-input").addEventListener("change", event => {
+    handleMediaUpload(event.target.files?.[0], "image");
     event.target.value = "";
   });
 
-  $("#video-input").addEventListener("change", (event) => {
-    handleMedia(event.target.files?.[0], "video");
+  $("video-input").addEventListener("change", event => {
+    handleMediaUpload(event.target.files?.[0], "video");
     event.target.value = "";
   });
 
-  $("#add-status-button").addEventListener("click", () => {
-    $("#status-input").click();
-  });
+  $("voice-button").addEventListener("click", handleVoiceButton);
 
-  $("#status-input").addEventListener("change", handleStatusUpload);
-
-  $("#voice-button").addEventListener("click", async () => {
-    try {
-      if (!voiceRecording) {
-        await startVoiceRecording();
-        voiceRecording = true;
-        $("#voice-button").textContent = "⏹️ Stop & Send";
-        showToast("Recording started.");
-      } else {
-        const audio = await stopVoiceRecording();
-        voiceRecording = false;
-        $("#voice-button").textContent = "🎙️ Voice";
-
-        if (currentChatUser) {
-          await sendVoiceMessage(currentChatUser.id, audio);
-          showToast("Voice message sent.");
-        } else {
-          showToast("Select a chat before recording.");
-        }
-      }
-    } catch (error) {
-      voiceRecording = false;
-      $("#voice-button").textContent = "🎙️ Voice";
-      showToast(error.message);
-    }
-  });
-
-  $("#emoji-button").addEventListener("click", () => {
-    const input = $("#message-input");
+  $("emoji-button").addEventListener("click", () => {
+    const input = $("message-input");
     input.value += " 😊";
     input.focus();
   });
 
-  $("#logout-button").addEventListener("click", async () => {
+  $("add-status-button").addEventListener("click", () => {
+    $("status-input").click();
+  });
+
+  $("status-input").addEventListener("change", handleStatusUpload);
+
+  $("logout-button").addEventListener("click", async () => {
     try {
-      if (stopMessageSubscription) {
-        stopMessageSubscription();
-        stopMessageSubscription = null;
+      stopChatSubscription();
+
+      if (isRecording) {
+        cancelVoiceRecording();
+        isRecording = false;
       }
 
-      await logout();
-      currentProfile = null;
-      currentChatUser = null;
-      setLoggedInView(false);
-      showToast("Logged out.");
+      await signOut();
+      setLoggedOutView();
+      toast("Logged out.");
     } catch (error) {
-      showToast(error.message);
+      toast(error.message || "Logout failed.");
     }
   });
 
-  $("#notification-button").addEventListener("click", () => {
-    showToast("No new notifications.");
+  $("change-password-button").addEventListener("click", async () => {
+    const newPin = prompt("Enter your new six-digit PIN:");
+
+    if (newPin === null) return;
+
+    try {
+      await changePassword(newPin);
+      toast("PIN changed successfully.");
+    } catch (error) {
+      toast(error.message || "PIN change failed.");
+    }
+  });
+
+  $("notification-button").addEventListener("click", () => {
+    toast("Notifications are not configured yet.");
   });
 }
 
 async function initializeApp() {
-  bindEvents();
   startRoseAnimations();
+  bindEvents();
 
   try {
     const user = await getCurrentUser();
 
     if (user) {
-      await loadProfile();
-      setLoggedInView(true);
+      await refreshProfile();
+      setLoggedInView();
     } else {
-      setLoggedInView(false);
+      setLoggedOutView();
     }
-  } catch {
-    setLoggedInView(false);
+  } catch (error) {
+    console.error("App initialization error:", error);
+    setLoggedOutView();
   }
 
-  listenAuthChanges(async (_event, session) => {
-    if (session?.user) {
+  listenAuthChanges(async (event, session) => {
+    if (event === "SIGNED_OUT") {
+      setLoggedOutView();
+    }
+
+    if (event === "SIGNED_IN" && session?.user) {
       try {
-        await loadProfile();
-        setLoggedInView(true);
+        await refreshProfile();
+        setLoggedInView();
       } catch (error) {
-        showToast(error.message);
+        console.error(error);
       }
-    } else {
-      setLoggedInView(false);
     }
   });
 }
 
-initializeApp();
+document.addEventListener("DOMContentLoaded", initializeApp);

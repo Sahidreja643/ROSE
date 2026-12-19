@@ -1,0 +1,197 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#fff0f6">
+  <meta name="description" content="ROSE - Connect, chat and share moments.">
+  <title>ROSE | Connect with Love</title>
+
+  <link rel="stylesheet" href="./style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+
+<body>
+  <div id="petal-container" aria-hidden="true"></div>
+
+  <div id="app">
+    <header class="top-header">
+      <a class="brand" href="#" aria-label="ROSE Home">
+        <span class="brand-icon">🌹</span>
+        <span>ROSE</span>
+      </a>
+      <button class="icon-button" id="notification-button" aria-label="Notifications">♡</button>
+    </header>
+
+    <main id="main-content">
+      <section id="welcome-screen" class="screen active">
+        <div class="welcome-card">
+          <div class="rose-logo">🌹</div>
+          <p class="eyebrow">A BEAUTIFUL PLACE TO CONNECT</p>
+          <h1>Welcome to <span>ROSE</span></h1>
+          <p class="muted">Share your moments, messages and memories.</p>
+
+          <div class="welcome-actions">
+            <button class="primary-button" id="show-register">Create Account</button>
+            <button class="secondary-button" id="show-login">Login</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="register-screen" class="screen">
+        <div class="form-card">
+          <button class="back-button" data-back="welcome-screen">← Back</button>
+          <h2>Create Account 🌸</h2>
+          <p class="muted">Join the ROSE community.</p>
+
+          <form id="register-form">
+            <label for="register-name">Display Name</label>
+            <input id="register-name" type="text" maxlength="40" placeholder="Your name" required>
+
+            <label for="register-year">Birth Year</label>
+            <input id="register-year" type="number" min="1900" max="2026" placeholder="YYYY" required>
+
+            <label for="register-pin">Six-digit Password</label>
+            <input id="register-pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="Enter 6 digits" required>
+
+            <label for="register-pin-confirm">Confirm Password</label>
+            <input id="register-pin-confirm" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="Confirm password" required>
+
+            <button class="primary-button full-button" type="submit">Create My Account</button>
+          </form>
+          <p class="form-note">Your unique ROSE username will be assigned automatically.</p>
+        </div>
+      </section>
+
+      <section id="login-screen" class="screen">
+        <div class="form-card">
+          <button class="back-button" data-back="welcome-screen">← Back</button>
+          <h2>Welcome Back 🌹</h2>
+          <p class="muted">Login to your ROSE account.</p>
+
+          <form id="login-form">
+            <label for="login-username">Username</label>
+            <input id="login-username" type="text" placeholder="Example: Love_1" required>
+
+            <label for="login-pin">Six-digit Password</label>
+            <input id="login-pin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="Enter password" required>
+
+            <button class="primary-button full-button" type="submit">Login</button>
+          </form>
+        </div>
+      </section>
+
+      <section id="home-screen" class="screen">
+        <div class="page-heading">
+          <p class="eyebrow">YOUR LITTLE WORLD</p>
+          <h1>Hello, <span id="home-display-name">Friend</span> 🌸</h1>
+          <p class="muted">Welcome to your ROSE home.</p>
+        </div>
+
+        <div class="quick-grid">
+          <button class="quick-card" data-page="search-screen">🔎<span>Find People</span></button>
+          <button class="quick-card" data-page="chats-screen">💌<span>Messages</span></button>
+          <button class="quick-card" data-page="status-screen">🎞️<span>Video Status</span></button>
+          <button class="quick-card" data-page="profile-screen">👤<span>My Profile</span></button>
+        </div>
+
+        <div class="content-card">
+          <h3>Welcome to ROSE 🌹</h3>
+          <p class="muted">Your conversations and shared moments will appear here.</p>
+        </div>
+      </section>
+
+      <section id="search-screen" class="screen">
+        <div class="page-heading">
+          <h1>Find People 🔎</h1>
+          <p class="muted">Search by username or display name.</p>
+        </div>
+        <form id="search-form" class="search-form">
+          <input id="user-search" type="search" placeholder="Search people..." required>
+          <button class="primary-button" type="submit">Search</button>
+        </form>
+        <div id="search-results"></div>
+      </section>
+
+      <section id="chats-screen" class="screen">
+        <div class="page-heading">
+          <h1>Messages 💌</h1>
+          <p class="muted">Your conversations will appear here.</p>
+        </div>
+        <div id="chat-list"></div>
+      </section>
+
+      <section id="chat-room-screen" class="screen">
+        <div class="chat-topbar">
+          <button class="back-button" data-back="chats-screen">←</button>
+          <h2 id="chat-user-name">Chat</h2>
+        </div>
+        <div id="message-list" class="message-list"></div>
+        <form id="message-form" class="message-form">
+          <input id="message-input" type="text" placeholder="Write a message..." maxlength="4000">
+          <button class="primary-button" type="submit">Send</button>
+        </form>
+        <div class="media-actions">
+          <button id="emoji-button" type="button">😊 Emoji</button>
+          <button id="voice-button" type="button">🎙️ Voice</button>
+          <button id="photo-button" type="button">📷 Photo</button>
+          <button id="video-button" type="button">🎥 Video</button>
+          <input id="photo-input" type="file" accept="image/*" hidden>
+          <input id="video-input" type="file" accept="video/*" hidden>
+        </div>
+      </section>
+
+      <section id="status-screen" class="screen">
+        <div class="page-heading">
+          <h1>Video Status 🎞️</h1>
+          <p class="muted">Share a video moment with friends.</p>
+        </div>
+        <button class="primary-button" id="add-status-button">＋ Add Video Status</button>
+        <input id="status-input" type="file" accept="video/*" hidden>
+        <div id="status-list"></div>
+      </section>
+
+      <section id="profile-screen" class="screen">
+        <div class="page-heading">
+          <h1>My Profile 👤</h1>
+        </div>
+        <div class="profile-card">
+          <div id="profile-avatar" class="profile-avatar">🌹</div>
+          <button id="change-avatar-button" class="secondary-button">Change Photo</button>
+          <input id="avatar-input" type="file" accept="image/*" hidden>
+
+          <h2 id="profile-display-name">Your Name</h2>
+          <p id="profile-username" class="muted">@Love_1</p>
+
+          <form id="profile-form">
+            <label for="profile-name">Display Name</label>
+            <input id="profile-name" type="text" maxlength="40">
+
+            <label for="profile-bio">Bio (maximum 400 words)</label>
+            <textarea id="profile-bio" rows="4" placeholder="Write something about yourself..."></textarea>
+
+            <button class="primary-button full-button" type="submit">Save Profile</button>
+          </form>
+        </div>
+        <button class="secondary-button full-button" id="change-password-button">Change Password</button>
+        <button class="danger-button full-button" id="logout-button">Logout</button>
+      </section>
+    </main>
+
+    <nav id="bottom-nav" class="bottom-nav" hidden>
+      <button data-page="home-screen">⌂<span>Home</span></button>
+      <button data-page="search-screen">⌕<span>Search</span></button>
+      <button data-page="chats-screen">♡<span>Chats</span></button>
+      <button data-page="status-screen">◉<span>Status</span></button>
+      <button data-page="profile-screen">♙<span>Profile</span></button>
+    </nav>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/navigation.js"></script>
+</body>
+</html>

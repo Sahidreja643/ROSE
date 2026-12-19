@@ -1,26 +1,19 @@
 
 import { supabase } from "./supabase.js";
+import APP_CONFIG from "./config.js";
+import { sendMessage } from "./chat.js";
 
 let recorder = null;
 let audioChunks = [];
 let recordingStream = null;
 
-async function getLoggedInUser() {
-  const { data: { user }, error } = await supabase.auth.getUser();
-
-  if (error) throw error;
-  if (!user) throw new Error("Please login first.");
-
-  return user;
-}
-
 export async function startVoiceRecording() {
   if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error("Voice recording is not supported in this browser.");
+    throw new Error("Microphone recording is not supported.");
   }
 
   if (recorder?.state === "recording") {
-    throw new Error("A recording is already in progress.");
+    throw new Error("Recording is already running.");
   }
 
   recordingStream = await navigator.mediaDevices.getUserMedia({
@@ -29,103 +22,105 @@ export async function startVoiceRecording() {
 
   audioChunks = [];
 
-  recorder = new MediaRecorder(recordingStream);
+  const mimeType = MediaRecorder.isTypeSupported("audio/webm")
+    ? "audio/webm"
+    : "";
 
-  recorder.addEventListener("dataavailable", (event) => {
+  recorder = new MediaRecorder(
+    recordingStream,
+    mimeType ? { mimeType } : {}
+  );
+
+  recorder.ondataavailable = (event) => {
     if (event.data.size > 0) {
       audioChunks.push(event.data);
     }
-  });
+  };
 
   recorder.start();
 
   return true;
 }
 
-export function stopVoiceRecording() {
-  return new Promise((resolve, reject) => {
-    if (!recorder || recorder.state !== "recording") {
-      reject(new Error("No voice recording is active."));
-      return;
-    }
-
-    recorder.addEventListener("stop", () => {
-      const audioBlob = new Blob(audioChunks, {
-        type: recorder.mimeType || "audio/webm"
-      });
-
-      recordingStream?.getTracks().forEach((track) => track.stop());
-      recordingStream = null;
-      recorder = null;
-
-      resolve(audioBlob);
-    }, { once: true });
-
-    recorder.stop();
-  });
-}
-
-export async function sendVoiceMessage(receiverId, audioBlob) {
-  const user = await getLoggedInUser();
-
-  if (!receiverId || receiverId === user.id) {
-    throw new Error("Invalid receiver.");
+export async function stopVoiceRecording(receiverId) {
+  if (!recorder || recorder.state !== "recording") {
+    throw new Error("No active recording.");
   }
 
-  if (!(audioBlob instanceof Blob) || audioBlob.size === 0) {
+  const activeRecorder = recorder;
+
+  const audioBlob = await new Promise((resolve, reject) => {
+    activeRecorder.onstop = () => {
+      resolve(
+        new Blob(audioChunks, {
+          type: activeRecorder.mimeType || "audio/webm"
+        })
+      );
+    };
+
+    activeRecorder.onerror = () => {
+      reject(new Error("Recording failed."));
+    };
+
+    activeRecorder.stop();
+  });
+
+  recordingStream?.getTracks().forEach(track => track.stop());
+  recordingStream = null;
+  recorder = null;
+  audioChunks = [];
+
+  if (!audioBlob.size) {
     throw new Error("Voice recording is empty.");
   }
 
-  if (audioBlob.size > 10 * 1024 * 1024) {
-    throw new Error("Voice message must be smaller than 10 MB.");
+  if (audioBlob.size > 15 * 1024 * 1024) {
+    throw new Error("Voice message is too large.");
   }
 
-  const extension = audioBlob.type.includes("ogg") ? "ogg" : "webm";
-  const path = `${user.id}/voice-${crypto.randomUUID()}.${extension}`;
+  const { data: authData, error: authError } =
+    await supabase.auth.getUser();
 
-  const { data: uploaded, error: uploadError } = await supabase.storage
-    .from("voice-messages")
+  if (authError) throw authError;
+  if (!authData.user) throw new Error("Please log in.");
+
+  const userId = authData.user.id;
+  const path = `${userId}/${crypto.randomUUID()}.webm`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(APP_CONFIG.STORAGE_BUCKETS.VOICE_MESSAGES)
     .upload(path, audioBlob, {
-      contentType: audioBlob.type || "audio/webm",
+      contentType: audioBlob.type,
       upsert: false
     });
 
   if (uploadError) throw uploadError;
 
-  const { data, error } = await supabase
-    .from("messages")
-    .insert({
-      sender_id: user.id,
-      receiver_id: receiverId,
-      message_type: "voice",
-      content: "",
-      media_url: uploaded.path
-    })
-    .select()
-    .single();
+  try {
+    return await sendMessage({
+      receiverId,
+      messageType: "voice",
+      mediaPath: path
+    });
+  } catch (error) {
+    await supabase.storage
+      .from(APP_CONFIG.STORAGE_BUCKETS.VOICE_MESSAGES)
+      .remove([path]);
 
-  if (error) throw error;
-  return data;
+    throw error;
+  }
 }
 
-export async function cancelVoiceRecording() {
-  if (recorder?.state === "recording") {
+export function cancelVoiceRecording() {
+  if (recorder && recorder.state === "recording") {
     recorder.stop();
   }
 
-  recordingStream?.getTracks().forEach((track) => track.stop());
+  recordingStream?.getTracks().forEach(track => track.stop());
+
   recordingStream = null;
   recorder = null;
   audioChunks = [];
 
   return true;
-}
-
-export async function getVoiceMessageUrl(path) {
-  const { data, error } = await supabase.storage
-    .from("voice-messages")
-    .createSignedUrl(path, 60 * 60);
-
-  if (error) throw error;
-  return data.signedUrl;
 }

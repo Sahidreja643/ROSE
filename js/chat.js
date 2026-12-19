@@ -1,85 +1,103 @@
 
 import { supabase } from "./supabase.js";
 
-async function getLoggedInUser() {
-  const { data: { user }, error } = await supabase.auth.getUser();
+async function getUserId() {
+  const { data, error } = await supabase.auth.getUser();
 
   if (error) throw error;
-  if (!user) throw new Error("Please login first.");
 
-  return user;
-}
-
-export async function sendMessage(receiverId, message) {
-  const user = await getLoggedInUser();
-  const text = String(message || "").trim();
-
-  if (!receiverId || receiverId === user.id) {
-    throw new Error("Invalid receiver.");
+  if (!data.user) {
+    throw new Error("Please log in first.");
   }
 
-  if (!text) {
+  return data.user.id;
+}
+
+export async function sendMessage({
+  receiverId,
+  body = "",
+  messageType = "text",
+  mediaPath = null
+}) {
+  const senderId = await getUserId();
+
+  if (!receiverId || receiverId === senderId) {
+    throw new Error("Invalid chat recipient.");
+  }
+
+  const allowedTypes = ["text", "image", "video", "voice"];
+
+  if (!allowedTypes.includes(messageType)) {
+    throw new Error("Unsupported message type.");
+  }
+
+  if (messageType === "text" && !String(body).trim()) {
     throw new Error("Message cannot be empty.");
+  }
+
+  if (messageType !== "text" && !mediaPath) {
+    throw new Error("Media file is missing.");
   }
 
   const { data, error } = await supabase
     .from("messages")
     .insert({
-      sender_id: user.id,
+      sender_id: senderId,
       receiver_id: receiverId,
-      message_type: "text",
-      content: text
+      message_type: messageType,
+      body: messageType === "text" ? String(body).trim() : null,
+      media_path: mediaPath
     })
     .select()
     .single();
 
   if (error) throw error;
+
   return data;
 }
 
-export async function getConversation(otherUserId, limit = 50) {
-  const user = await getLoggedInUser();
+export async function getConversation(otherUserId) {
+  const userId = await getUserId();
 
-  if (!otherUserId) {
-    throw new Error("Select a user first.");
+  if (!otherUserId || otherUserId === userId) {
+    throw new Error("Invalid conversation.");
   }
-
-  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
 
   const { data, error } = await supabase
     .from("messages")
     .select("*")
     .or(
-      `and(sender_id.eq.${user.id},receiver_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},receiver_id.eq.${user.id})`
+      `and(sender_id.eq.${userId},receiver_id.eq.${otherUserId}),and(sender_id.eq.${otherUserId},receiver_id.eq.${userId})`
     )
     .order("created_at", { ascending: true })
-    .limit(safeLimit);
+    .limit(200);
 
   if (error) throw error;
+
   return data || [];
 }
 
 export function subscribeToMessages(callback) {
   let channel;
 
-  getLoggedInUser()
-    .then((user) => {
+  getUserId()
+    .then((userId) => {
       channel = supabase
-        .channel(`rose-messages-${user.id}`)
+        .channel(`rose-messages-${userId}`)
         .on(
           "postgres_changes",
           {
             event: "INSERT",
             schema: "public",
             table: "messages",
-            filter: `receiver_id=eq.${user.id}`
+            filter: `receiver_id=eq.${userId}`
           },
           (payload) => callback(payload.new)
         )
         .subscribe();
     })
     .catch((error) => {
-      console.error("Message subscription failed:", error);
+      console.error("Message subscription error:", error);
     });
 
   return () => {
@@ -89,47 +107,51 @@ export function subscribeToMessages(callback) {
   };
 }
 
-export async function markMessageAsRead(messageId) {
-  const user = await getLoggedInUser();
+export async function markMessageRead(messageId) {
+  const userId = await getUserId();
 
   const { data, error } = await supabase
     .from("messages")
-    .update({ is_read: true })
+    .update({ read_at: new Date().toISOString() })
     .eq("id", messageId)
-    .eq("receiver_id", user.id)
+    .eq("receiver_id", userId)
+    .is("read_at", null)
     .select()
-    .single();
+    .maybeSingle();
 
   if (error) throw error;
+
   return data;
 }
 
-export async function getMyRecentChats() {
-  const user = await getLoggedInUser();
+export async function getRecentChats() {
+  const userId = await getUserId();
 
   const { data, error } = await supabase
     .from("messages")
     .select("*")
-    .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
+    .or(
+      `sender_id.eq.${userId},receiver_id.eq.${userId}`
+    )
     .order("created_at", { ascending: false })
     .limit(100);
 
   if (error) throw error;
 
-  const latestByPerson = new Map();
+  const latestByUser = new Map();
 
   for (const message of data || []) {
     const otherId =
-      message.sender_id === user.id
+      message.sender_id === userId
         ? message.receiver_id
         : message.sender_id;
 
-    if (!latestByPerson.has(otherId)) {
-      latestByPerson.set(otherId, message);
+    if (!latestByUser.has(otherId)) {
+      latestByUser.set(otherId, message);
     }
   }
 
-  return Array.from(latestByPerson.entries()).map(
+  return Array.from(latestByUser.entries()).map(
     ([userId, lastMessage]) => ({
       userId,
       lastMessage
